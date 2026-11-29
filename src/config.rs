@@ -81,6 +81,47 @@ impl ThemeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualizerMode {
+    Spectrum,
+    Oscilloscope,
+    StereoVu,
+}
+
+impl VisualizerMode {
+    pub fn next(&self) -> Self {
+        match self {
+            VisualizerMode::Spectrum => VisualizerMode::Oscilloscope,
+            VisualizerMode::Oscilloscope => VisualizerMode::StereoVu,
+            VisualizerMode::StereoVu => VisualizerMode::Spectrum,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            VisualizerMode::Spectrum => "spectrum",
+            VisualizerMode::Oscilloscope => "oscilloscope",
+            VisualizerMode::StereoVu => "vu",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            VisualizerMode::Spectrum => "SPECTRUM",
+            VisualizerMode::Oscilloscope => "SCOPE",
+            VisualizerMode::StereoVu => "VU-METER",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "oscilloscope" | "scope" | "wave" => VisualizerMode::Oscilloscope,
+            "vu" | "vu-meter" | "vu_meter" | "stereo_vu" => VisualizerMode::StereoVu,
+            _ => VisualizerMode::Spectrum,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub last_session: Option<String>,
@@ -89,6 +130,7 @@ pub struct AppConfig {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub theme: ThemeKind,
+    pub visualizer: VisualizerMode,
 }
 
 impl Default for AppConfig {
@@ -106,6 +148,7 @@ impl Default for AppConfig {
             shuffle: false,
             repeat: RepeatMode::All,
             theme: ThemeKind::CyanDeck,
+            visualizer: VisualizerMode::Spectrum,
         }
     }
 }
@@ -154,7 +197,8 @@ impl AppConfig {
         toml.push_str(&format!("volume = {}\n", self.volume));
         toml.push_str(&format!("shuffle = {}\n", self.shuffle));
         toml.push_str(&format!("repeat = \"{}\"\n", self.repeat.as_str()));
-        toml.push_str(&format!("theme = \"{}\"\n\n", self.theme.as_str()));
+        toml.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
+        toml.push_str(&format!("visualizer = \"{}\"\n\n", self.visualizer.as_str()));
 
         toml.push_str("routes = [\n");
         for r in &self.routes {
@@ -216,6 +260,11 @@ impl AppConfig {
                     "theme" => {
                         if let Some(t_str) = extract_quoted_string(val) {
                             cfg.theme = ThemeKind::from_str(&t_str);
+                        }
+                    }
+                    "visualizer" => {
+                        if let Some(v_str) = extract_quoted_string(val) {
+                            cfg.visualizer = VisualizerMode::from_str(&v_str);
                         }
                     }
                     "routes" if val.starts_with('[') => {
@@ -390,5 +439,20 @@ routes = [
             cfg.routes,
             vec!["~/Music".to_string(), "~/Audio, Vol. 1".to_string()]
         );
+    }
+
+    #[test]
+    fn test_visualizer_mode_cycle_and_parse() {
+        let mut mode = VisualizerMode::Spectrum;
+        mode = mode.next();
+        assert_eq!(mode, VisualizerMode::Oscilloscope);
+        mode = mode.next();
+        assert_eq!(mode, VisualizerMode::StereoVu);
+        mode = mode.next();
+        assert_eq!(mode, VisualizerMode::Spectrum);
+
+        assert_eq!(VisualizerMode::from_str("scope"), VisualizerMode::Oscilloscope);
+        assert_eq!(VisualizerMode::from_str("vu"), VisualizerMode::StereoVu);
+        assert_eq!(VisualizerMode::from_str("invalid"), VisualizerMode::Spectrum);
     }
 }

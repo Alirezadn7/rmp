@@ -36,7 +36,7 @@ use ratatui::{
     Frame, Terminal,
 };
 
-use config::{AppConfig, RepeatMode};
+use config::{AppConfig, RepeatMode, VisualizerMode};
 use player::Player;
 use playlist::{CompletionAction, PlaylistController};
 use scanner::{format_duration_secs, Track};
@@ -164,6 +164,7 @@ struct UiRegions {
     transport_pause: Option<Rect>,
     transport_next: Option<Rect>,
     progress_bar: Option<Rect>,
+    visualizer_area: Option<Rect>,
 }
 
 /// Application state
@@ -402,6 +403,15 @@ impl App {
         self.set_status(format!("Theme: {}", self.config.theme.label()), false);
     }
 
+    fn cycle_visualizer(&mut self) {
+        self.config.visualizer = self.config.visualizer.next();
+        let _ = self.config.save();
+        self.set_status(
+            format!("Visualizer: {}", self.config.visualizer.label()),
+            false,
+        );
+    }
+
     fn update_search_filter(&mut self) {
         self.playlist.apply_search_filter(&self.tracks);
         if !self.playlist.filtered_indices.is_empty() {
@@ -516,7 +526,9 @@ fn main() -> Result<()> {
             let active_playing =
                 app.playlist.current_track.is_some() && !app.player.is_paused();
             let shared_audio = app.player.audio_buffer();
+            let stereo_peaks = app.player.stereo_peaks();
             app.spectrum.update(active_playing, &shared_audio);
+            app.spectrum.update_stereo(active_playing, &stereo_peaks);
             app.check_track_completion();
             last_tick = Instant::now();
         }
@@ -720,14 +732,32 @@ fn handle_player_mouse(app: &mut App, mouse: MouseEvent) {
             if let Some(bar) = app.ui_regions.progress_bar {
                 if rect_contains(bar, col, row) {
                     seek_by_progress_click(app, bar, col);
+                    return;
                 }
+            }
+
+            if app
+                .ui_regions
+                .visualizer_area
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.cycle_visualizer();
             }
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             if let Some(bar) = app.ui_regions.progress_bar {
                 if rect_contains(bar, col, row) {
                     seek_by_progress_click(app, bar, col);
+                    return;
                 }
+            }
+
+            if app
+                .ui_regions
+                .visualizer_area
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.cycle_visualizer();
             }
         }
         _ => {}
@@ -1070,6 +1100,11 @@ fn handle_player_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char('/') => {
             app.playlist.search_query = Some(String::new());
             app.update_search_filter();
+        }
+
+        // Visualizer mode
+        KeyCode::Char('v' | 'V') if is_plain_char(key.modifiers) => {
+            app.cycle_visualizer();
         }
 
         _ => {}
@@ -1910,9 +1945,16 @@ fn render_now_playing_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &T
     );
 }
 
-fn render_spectrum_pane(f: &mut Frame, app: &App, area: Rect, palette: &ThemePalette) {
+fn render_spectrum_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &ThemePalette) {
+    app.ui_regions.visualizer_area = Some(area);
+    let title = match app.config.visualizer {
+        VisualizerMode::Spectrum => " LIVE SPECTRUM VISUALIZER [v] ",
+        VisualizerMode::Oscilloscope => " LIVE OSCILLOSCOPE [v] ",
+        VisualizerMode::StereoVu => " STEREO VU-METER [v] ",
+    };
+
     let block = Block::default()
-        .title(" LIVE SPECTRUM VISUALIZER ")
+        .title(title)
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
@@ -1921,7 +1963,7 @@ fn render_spectrum_pane(f: &mut Frame, app: &App, area: Rect, palette: &ThemePal
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let visualizer = SpectrumVisualizer::new(&app.spectrum, palette);
+    let visualizer = SpectrumVisualizer::with_mode(&app.spectrum, palette, app.config.visualizer);
     f.render_widget(visualizer, inner);
 }
 
@@ -2032,7 +2074,7 @@ fn menu_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'stati
 }
 
 fn player_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'static> {
-    let full: [(&'static str, &'static str, Color); 11] = [
+    let full: [(&'static str, &'static str, Color); 12] = [
         ("[Space]", "Play", palette.accent),
         ("[n/p]", "Track", palette.accent),
         ("[x]", "Stop", palette.accent),
@@ -2041,6 +2083,7 @@ fn player_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'sta
         ("[s]", "Shuf", palette.accent),
         ("[r]", "Rep", palette.accent),
         ("[t]", "Theme", palette.badge_special),
+        ("[v]", "Viz", palette.badge_special),
         ("[/]", "Find", palette.badge_warn),
         ("[?]", "Help", palette.badge_warn),
         ("[Q]", "Quit", palette.badge_err),
@@ -2074,7 +2117,13 @@ fn player_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'sta
         ("[Q]", "Quit", palette.badge_err),
     ];
     pick_fitting_hotkey_line(
-        &[(&full, "  "), (&medium, " "), (&compact, " "), (&minimal, " ")],
+        &[
+            (&full, "  "),
+            (&full, " "),
+            (&medium, " "),
+            (&compact, " "),
+            (&minimal, " "),
+        ],
         inner_width,
     )
 }
@@ -2108,7 +2157,7 @@ fn render_help_modal(f: &mut Frame, screen: AppScreen, palette: &ThemePalette) {
             Line::from(vec![Span::styled("  ← / →        ", key_style), Span::styled("Seek -5s / +5s", desc_style)]),
             Line::from(vec![Span::styled("  + / - / m    ", key_style), Span::styled("Volume Up/Down / Mute", desc_style)]),
             Line::from(vec![Span::styled("  s / r        ", key_style), Span::styled("Toggle Shuffle / Cycle Repeat (ALL/ONE/ONCE/OFF)", desc_style)]),
-            Line::from(vec![Span::styled("  t / /        ", key_style), Span::styled("Cycle Theme / Search playlist", desc_style)]),
+            Line::from(vec![Span::styled("  t / v / /    ", key_style), Span::styled("Cycle Theme / Visualizer / Search playlist", desc_style)]),
             Line::from(vec![Span::styled("  Mouse        ", key_style), Span::styled("Click track/transport/progress bar, Scroll list", desc_style)]),
             Line::from(vec![Span::styled("  Esc / q      ", key_style), Span::styled("Back to Menu / Quit (Ctrl+C always quits)", desc_style)]),
         ],

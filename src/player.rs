@@ -19,8 +19,15 @@ pub const AUDIO_BUFFER_CAPACITY: usize = 2048;
 /// Type alias for shared thread-safe audio sample buffer
 pub type SharedAudioBuffer = Arc<Mutex<VecDeque<f32>>>;
 
+/// Type alias for shared thread-safe per-channel (Left, Right) peak amplitudes
+pub type SharedStereoPeaks = Arc<Mutex<(f32, f32)>>;
+
 pub fn create_shared_audio_buffer() -> SharedAudioBuffer {
     Arc::new(Mutex::new(VecDeque::with_capacity(AUDIO_BUFFER_CAPACITY)))
+}
+
+pub fn create_shared_stereo_peaks() -> SharedStereoPeaks {
+    Arc::new(Mutex::new((0.0, 0.0)))
 }
 
 /// Metadata returned after starting a track.
@@ -35,9 +42,12 @@ pub struct PlaybackInfo {
 pub struct AudioTap<S> {
     input: S,
     buffer: SharedAudioBuffer,
+    stereo_peaks: SharedStereoPeaks,
     channels: u16,
     chan_idx: u16,
     sample_acc: f32,
+    left_abs: f32,
+    right_abs: f32,
 }
 
 impl<S> AudioTap<S>
@@ -49,10 +59,18 @@ where
         Self {
             input,
             buffer,
+            stereo_peaks: create_shared_stereo_peaks(),
             channels,
             chan_idx: 0,
             sample_acc: 0.0,
+            left_abs: 0.0,
+            right_abs: 0.0,
         }
+    }
+
+    pub fn with_stereo_peaks(mut self, stereo_peaks: SharedStereoPeaks) -> Self {
+        self.stereo_peaks = stereo_peaks;
+        self
     }
 }
 
@@ -67,10 +85,20 @@ where
         let sample = self.input.next()?;
 
         self.sample_acc += sample;
+        if self.chan_idx == 0 {
+            self.left_abs = sample.abs();
+            if self.channels == 1 {
+                self.right_abs = self.left_abs;
+            }
+        } else if self.chan_idx == 1 {
+            self.right_abs = sample.abs();
+        }
         self.chan_idx += 1;
 
         if self.chan_idx >= self.channels {
             let mono = self.sample_acc / self.channels as f32;
+            let l_abs = self.left_abs;
+            let r_abs = self.right_abs;
             self.sample_acc = 0.0;
             self.chan_idx = 0;
 
@@ -80,6 +108,10 @@ where
                     lock.pop_front();
                 }
                 lock.push_back(mono);
+            }
+            if let Ok(mut peaks) = self.stereo_peaks.try_lock() {
+                peaks.0 = peaks.0.max(l_abs);
+                peaks.1 = peaks.1.max(r_abs);
             }
         }
 
@@ -137,6 +169,7 @@ pub struct Player {
     current_path: Option<PathBuf>,
     total_duration: Option<Duration>,
     audio_buffer: SharedAudioBuffer,
+    stereo_peaks: SharedStereoPeaks,
 }
 
 impl Player {
@@ -161,12 +194,18 @@ impl Player {
             current_path: None,
             total_duration: None,
             audio_buffer: create_shared_audio_buffer(),
+            stereo_peaks: create_shared_stereo_peaks(),
         })
     }
 
     /// Access the shared PCM sample buffer for real-time FFT spectrum analysis.
     pub fn audio_buffer(&self) -> SharedAudioBuffer {
         self.audio_buffer.clone()
+    }
+
+    /// Access the shared stereo peak levels for the VU-meter visualizer.
+    pub fn stereo_peaks(&self) -> SharedStereoPeaks {
+        self.stereo_peaks.clone()
     }
 
     /// Load and play an audio track from the given file path.
@@ -183,9 +222,12 @@ impl Player {
         let duration = source.total_duration();
         let sample_rate = source.sample_rate().max(8000);
 
-        // Clear buffer for new track
+        // Clear buffer and stereo peaks for new track
         if let Ok(mut buf) = self.audio_buffer.lock() {
             buf.clear();
+        }
+        if let Ok(mut peaks) = self.stereo_peaks.lock() {
+            *peaks = (0.0, 0.0);
         }
 
         // Recreate the sink to cleanly flush any previous track state
@@ -197,7 +239,8 @@ impl Player {
         self.sink.set_volume(effective_vol);
 
         // Tap the audio stream with sample conversion to f32
-        let tapped = AudioTap::new(source.convert_samples::<f32>(), self.audio_buffer.clone());
+        let tapped = AudioTap::new(source.convert_samples::<f32>(), self.audio_buffer.clone())
+            .with_stereo_peaks(self.stereo_peaks.clone());
 
         self.sink.append(tapped);
         self.sink.play();
@@ -238,6 +281,9 @@ impl Player {
         self.total_duration = None;
         if let Ok(mut buf) = self.audio_buffer.lock() {
             buf.clear();
+        }
+        if let Ok(mut peaks) = self.stereo_peaks.lock() {
+            *peaks = (0.0, 0.0);
         }
     }
 
@@ -403,5 +449,17 @@ mod tests {
         assert_eq!(tap.next(), Some(41.0));
         let last_mono = *buf.lock().unwrap().back().unwrap();
         assert!((last_mono - 40.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_audio_tap_tracks_stereo_peaks() {
+        let buf = create_shared_audio_buffer();
+        let peaks = create_shared_stereo_peaks();
+        let src = SamplesBuffer::new(2, 44_100, vec![0.2_f32, -0.8, -0.5, 0.3]);
+        let tap = AudioTap::new(src, buf).with_stereo_peaks(peaks.clone());
+        let _: Vec<f32> = tap.collect();
+        let (l, r) = *peaks.lock().unwrap();
+        assert!((l - 0.5).abs() < 1e-6);
+        assert!((r - 0.8).abs() < 1e-6);
     }
 }

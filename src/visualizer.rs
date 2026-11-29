@@ -16,7 +16,8 @@ use ratatui::{
     widgets::Widget,
 };
 use rustfft::{num_complex::Complex, Fft, FftPlanner};
-use crate::player::SharedAudioBuffer;
+use crate::config::VisualizerMode;
+use crate::player::{SharedAudioBuffer, SharedStereoPeaks};
 use crate::theme::ThemePalette;
 
 pub const FFT_SIZE: usize = 1024;
@@ -44,6 +45,14 @@ pub struct SpectrumState {
     peaks: [f32; BARS_COUNT],
     // Peak hold counters in frames
     peak_hold: [u8; BARS_COUNT],
+
+    // Stereo VU-meter levels (0.0 to 1.0) and peak holds
+    vu_left: f32,
+    vu_right: f32,
+    vu_peak_left: f32,
+    vu_peak_right: f32,
+    vu_hold_left: u8,
+    vu_hold_right: u8,
 }
 
 impl Default for SpectrumState {
@@ -83,6 +92,12 @@ impl SpectrumState {
             values: [0.0; BARS_COUNT],
             peaks: [0.0; BARS_COUNT],
             peak_hold: [0; BARS_COUNT],
+            vu_left: 0.0,
+            vu_right: 0.0,
+            vu_peak_left: 0.0,
+            vu_peak_right: 0.0,
+            vu_hold_left: 0,
+            vu_hold_right: 0,
         }
     }
 
@@ -206,19 +221,98 @@ impl SpectrumState {
                 self.peaks[i] = (self.peaks[i] - 0.05).max(0.0);
                 self.peak_hold[i] = 0;
             }
+            self.sample_copy_buf.fill(0.0);
+        }
+    }
+
+    /// Update smoothed Stereo VU-meter levels from captured per-channel peaks.
+    pub fn update_stereo(&mut self, is_playing: bool, stereo_peaks: &SharedStereoPeaks) {
+        let (raw_l, raw_r) = if is_playing {
+            if let Ok(mut peaks) = stereo_peaks.try_lock() {
+                let pair = *peaks;
+                *peaks = (0.0, 0.0);
+                pair
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+
+        Self::step_vu_channel(
+            is_playing,
+            raw_l,
+            &mut self.vu_left,
+            &mut self.vu_peak_left,
+            &mut self.vu_hold_left,
+        );
+        Self::step_vu_channel(
+            is_playing,
+            raw_r,
+            &mut self.vu_right,
+            &mut self.vu_peak_right,
+            &mut self.vu_hold_right,
+        );
+    }
+
+    fn step_vu_channel(
+        is_playing: bool,
+        raw_amp: f32,
+        level: &mut f32,
+        peak: &mut f32,
+        hold: &mut u8,
+    ) {
+        if is_playing {
+            let db = 20.0 * (raw_amp + 1e-6).log10();
+            let norm = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+            if norm > *level {
+                *level = *level * 0.25 + norm * 0.75;
+            } else {
+                *level = (*level - 0.035).max(0.0);
+            }
+
+            if *level >= *peak {
+                *peak = *level;
+                *hold = 12;
+            } else if *hold > 0 {
+                *hold -= 1;
+            } else {
+                *peak = (*peak - 0.015).max(0.0);
+            }
+        } else {
+            *level = (*level - 0.05).max(0.0);
+            *peak = (*peak - 0.05).max(0.0);
+            *hold = 0;
         }
     }
 }
 
-/// Spectrum Visualizer Widget for Ratatui with 8x sub-cell vertical precision.
+/// Multi-mode Visualizer Widget for Ratatui (FFT Spectrum, Oscilloscope, Stereo VU-Meter).
 pub struct SpectrumVisualizer<'a> {
     pub state: &'a SpectrumState,
     pub palette: &'a ThemePalette,
+    pub mode: VisualizerMode,
 }
 
 impl<'a> SpectrumVisualizer<'a> {
     pub fn new(state: &'a SpectrumState, palette: &'a ThemePalette) -> Self {
-        Self { state, palette }
+        Self {
+            state,
+            palette,
+            mode: VisualizerMode::Spectrum,
+        }
+    }
+
+    pub fn with_mode(
+        state: &'a SpectrumState,
+        palette: &'a ThemePalette,
+        mode: VisualizerMode,
+    ) -> Self {
+        Self {
+            state,
+            palette,
+            mode,
+        }
     }
 }
 
@@ -227,6 +321,17 @@ impl<'a> Widget for SpectrumVisualizer<'a> {
         if area.width < 10 || area.height < 3 {
             return;
         }
+
+        match self.mode {
+            VisualizerMode::Spectrum => self.render_spectrum(area, buf),
+            VisualizerMode::Oscilloscope => self.render_oscilloscope(area, buf),
+            VisualizerMode::StereoVu => self.render_stereo_vu(area, buf),
+        }
+    }
+}
+
+impl<'a> SpectrumVisualizer<'a> {
+    fn render_spectrum(&self, area: Rect, buf: &mut Buffer) {
 
         let num_bars = BARS_COUNT.min((area.width / 2) as usize);
         if num_bars == 0 {
@@ -311,6 +416,208 @@ impl<'a> Widget for SpectrumVisualizer<'a> {
             }
         }
     }
+
+    fn render_oscilloscope(&self, area: Rect, buf: &mut Buffer) {
+        let samples = &self.state.sample_copy_buf;
+        let width = area.width as usize;
+        let height = area.height as usize;
+        let sub_rows = height * 2;
+
+        // Rising-edge zero-crossing trigger in the first half of the buffer for a stable waveform
+        let search_end = (samples.len() / 2).max(1);
+        let mut trigger = 0usize;
+        for i in 1..search_end {
+            if samples[i - 1] <= 0.0 && samples[i] > 0.0 {
+                trigger = i;
+                break;
+            }
+        }
+
+        let window = (samples.len() - trigger).min(512).max(1);
+        let mid_y = area.y + area.height / 2;
+
+        // Subtle center baseline
+        for x in area.x..area.right() {
+            if let Some(cell) = buf.cell_mut((x, mid_y)) {
+                cell.set_char('─')
+                    .set_style(Style::default().fg(self.palette.spectrum_floor));
+            }
+        }
+
+        let mut prev_sub_y: Option<usize> = None;
+        for col in 0..width {
+            let s_idx = trigger + (col * window / width.max(1));
+            let amp = samples.get(s_idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
+            let norm = (1.0 - amp) * 0.5;
+            let sub_y = ((norm * (sub_rows.saturating_sub(1)) as f32).round() as usize)
+                .min(sub_rows.saturating_sub(1));
+
+            let (y_start, y_end) = match prev_sub_y {
+                Some(py) => (py.min(sub_y), py.max(sub_y)),
+                None => (sub_y, sub_y),
+            };
+            prev_sub_y = Some(sub_y);
+
+            let x = area.x + col as u16;
+            for cell_row in 0..height {
+                let top_sub = cell_row * 2;
+                let bot_sub = top_sub + 1;
+                let top_on = top_sub >= y_start && top_sub <= y_end;
+                let bot_on = bot_sub >= y_start && bot_sub <= y_end;
+
+                if !top_on && !bot_on {
+                    continue;
+                }
+
+                let ch = match (top_on, bot_on) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => unreachable!(),
+                };
+
+                let dist = ((cell_row as f32 - (height as f32 - 1.0) * 0.5).abs()
+                    / (height as f32 * 0.5).max(1.0))
+                .clamp(0.0, 1.0);
+                let color = if dist < 0.35 {
+                    self.palette.spectrum_low
+                } else if dist < 0.72 {
+                    self.palette.spectrum_mid
+                } else {
+                    self.palette.spectrum_high
+                };
+
+                if let Some(cell) = buf.cell_mut((x, area.y + cell_row as u16)) {
+                    cell.set_char(ch).set_style(Style::default().fg(color));
+                }
+            }
+        }
+    }
+
+    fn render_stereo_vu(&self, area: Rect, buf: &mut Buffer) {
+        let label_w: u16 = 3; // "L  " / "R  "
+        let db_w: u16 = 6; // " -0dB"
+        let bar_w = area.width.saturating_sub(label_w + db_w + 2);
+        if bar_w < 4 {
+            return;
+        }
+
+        let center_y = area.y + area.height / 2;
+        let l_y = center_y.saturating_sub(1).max(area.y);
+        let r_y = (l_y + 1).min(area.bottom().saturating_sub(1));
+
+        self.draw_vu_row(
+            buf,
+            area.x,
+            l_y,
+            bar_w,
+            "L ",
+            self.state.vu_left,
+            self.state.vu_peak_left,
+        );
+        self.draw_vu_row(
+            buf,
+            area.x,
+            r_y,
+            bar_w,
+            "R ",
+            self.state.vu_right,
+            self.state.vu_peak_right,
+        );
+
+        // Subtle dB scale ruler below R channel if space permits
+        let ruler_y = r_y + 1;
+        if ruler_y < area.bottom() {
+            let bar_start = area.x + label_w;
+            let markers = [(0.0, "-48"), (0.5, "-24"), (0.75, "-12"), (1.0, "0dB")];
+            for (pos, txt) in markers {
+                let offset = ((pos * bar_w.saturating_sub(1) as f32).round() as u16)
+                    .min(bar_w.saturating_sub(txt.len() as u16));
+                let x0 = bar_start + offset;
+                for (i, ch) in txt.chars().enumerate() {
+                    let x = x0 + i as u16;
+                    if x < area.right() {
+                        if let Some(cell) = buf.cell_mut((x, ruler_y)) {
+                            cell.set_char(ch)
+                                .set_style(Style::default().fg(self.palette.text_muted));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_vu_row(
+        &self,
+        buf: &mut Buffer,
+        x0: u16,
+        y: u16,
+        bar_w: u16,
+        label: &str,
+        level: f32,
+        peak: f32,
+    ) {
+        let mut x = x0;
+        for ch in label.chars() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(ch)
+                    .set_style(Style::default().fg(self.palette.accent));
+            }
+            x += 1;
+        }
+        if let Some(cell) = buf.cell_mut((x, y)) {
+            cell.set_char('[')
+                .set_style(Style::default().fg(self.palette.border_dim));
+        }
+        x += 1;
+
+        let filled = ((level * bar_w as f32).round() as u16).min(bar_w);
+        let peak_col = ((peak * bar_w.saturating_sub(1) as f32).round() as u16)
+            .min(bar_w.saturating_sub(1));
+
+        for col in 0..bar_w {
+            let ratio = col as f32 / bar_w.max(1) as f32;
+            let color = if ratio < 0.6 {
+                self.palette.spectrum_low
+            } else if ratio < 0.85 {
+                self.palette.spectrum_mid
+            } else {
+                self.palette.spectrum_high
+            };
+
+            let (ch, style) = if col < filled {
+                ('█', Style::default().fg(color))
+            } else if peak > 0.02 && col == peak_col {
+                ('┃', Style::default().fg(self.palette.spectrum_peak))
+            } else {
+                ('░', Style::default().fg(self.palette.spectrum_floor))
+            };
+
+            if let Some(cell) = buf.cell_mut((x + col, y)) {
+                cell.set_char(ch).set_style(style);
+            }
+        }
+
+        let close_x = x + bar_w;
+        if let Some(cell) = buf.cell_mut((close_x, y)) {
+            cell.set_char(']')
+                .set_style(Style::default().fg(self.palette.border_dim));
+        }
+
+        let db_val = if level <= 0.01 {
+            " -∞dB".to_string()
+        } else {
+            let db = (level - 1.0) * 48.0;
+            format!(" {:>3.0}dB", db)
+        };
+        for (i, ch) in db_val.chars().enumerate() {
+            if let Some(cell) = buf.cell_mut((close_x + 1 + i as u16, y)) {
+                cell.set_char(ch)
+                    .set_style(Style::default().fg(self.palette.text_secondary));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -345,5 +652,47 @@ mod tests {
         // With 12 bars over width 24, the last bar at x=22 must reflect the active treble band
         let cell = buf.cell((22, 4)).unwrap();
         assert_eq!(cell.symbol(), "█");
+    }
+
+    #[test]
+    fn test_oscilloscope_renders_waveform_cells() {
+        let mut state = SpectrumState::new();
+        for (i, s) in state.sample_copy_buf.iter_mut().enumerate() {
+            *s = ((i as f32) * 0.1).sin();
+        }
+
+        let palette = ThemePalette::for_kind(ThemeKind::CyanDeck);
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        SpectrumVisualizer::with_mode(&state, &palette, VisualizerMode::Oscilloscope)
+            .render(area, &mut buf);
+
+        let non_empty = (0..area.height)
+            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let sym = buf.cell((x, y)).unwrap().symbol();
+                sym == "█" || sym == "▀" || sym == "▄"
+            })
+            .count();
+        assert!(non_empty > 0, "oscilloscope should render waveform blocks");
+    }
+
+    #[test]
+    fn test_stereo_vu_renders_left_and_right_channels() {
+        let mut state = SpectrumState::new();
+        state.vu_left = 0.75;
+        state.vu_right = 0.5;
+        state.vu_peak_left = 0.8;
+        state.vu_peak_right = 0.6;
+
+        let palette = ThemePalette::for_kind(ThemeKind::CyanDeck);
+        let area = Rect::new(0, 0, 32, 5);
+        let mut buf = Buffer::empty(area);
+        SpectrumVisualizer::with_mode(&state, &palette, VisualizerMode::StereoVu)
+            .render(area, &mut buf);
+
+        assert_eq!(buf.cell((0, 1)).unwrap().symbol(), "L");
+        assert_eq!(buf.cell((0, 2)).unwrap().symbol(), "R");
+        assert_eq!(buf.cell((3, 1)).unwrap().symbol(), "█");
     }
 }
