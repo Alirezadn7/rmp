@@ -20,7 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -49,7 +52,12 @@ struct TerminalGuard;
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout(),
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
     }
 }
 
@@ -144,6 +152,20 @@ struct StatusBanner {
     expires_at: Instant,
 }
 
+/// Interactive screen regions captured during rendering for mouse hit-testing.
+#[derive(Debug, Default, Clone)]
+struct UiRegions {
+    menu_list_inner: Option<Rect>,
+    menu_entry_count: usize,
+    playlist_list_inner: Option<Rect>,
+    transport_prev: Option<Rect>,
+    transport_stop: Option<Rect>,
+    transport_play: Option<Rect>,
+    transport_pause: Option<Rect>,
+    transport_next: Option<Rect>,
+    progress_bar: Option<Rect>,
+}
+
 /// Application state
 struct App {
     screen: AppScreen,
@@ -169,6 +191,7 @@ struct App {
     // Animation & Physics
     frame_counter: usize,
     spectrum: SpectrumState,
+    ui_regions: UiRegions,
     should_quit: bool,
 }
 
@@ -197,6 +220,7 @@ impl App {
             status_banner: None,
             frame_counter: 0,
             spectrum: SpectrumState::new(),
+            ui_regions: UiRegions::default(),
             should_quit: false,
         }
     }
@@ -425,13 +449,23 @@ fn main() -> Result<()> {
     // 3. Setup Terminal
     enable_raw_mode()?;
     let mut stdout = stdout();
-    execute!(stdout, EnterAlternateScreen, crossterm::cursor::Hide)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        crossterm::cursor::Hide
+    )?;
     let _guard = TerminalGuard;
 
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
         original_hook(panic_info);
     }));
 
@@ -469,14 +503,10 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| Duration::from_millis(0));
 
         if event::poll(timeout)? {
-            if let Event::Key(key) = event::read()? {
-                handle_key_event(&mut app, key)?;
-            }
+            handle_input_event(&mut app, event::read()?)?;
             let mut drained = 0;
             while !app.should_quit && drained < 16 && event::poll(Duration::ZERO)? {
-                if let Event::Key(key) = event::read()? {
-                    handle_key_event(&mut app, key)?;
-                }
+                handle_input_event(&mut app, event::read()?)?;
                 drained += 1;
             }
         }
@@ -493,6 +523,236 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+fn handle_input_event(app: &mut App, ev: Event) -> Result<()> {
+    match ev {
+        Event::Key(key) => handle_key_event(app, key),
+        Event::Mouse(mouse) => {
+            handle_mouse_event(app, mouse);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
+fn seek_ratio_from_click(bar: Rect, col: u16) -> f64 {
+    if bar.width <= 1 {
+        return 0.0;
+    }
+    let rel = col.saturating_sub(bar.x) as f64;
+    let span = (bar.width - 1) as f64;
+    (rel / span).clamp(0.0, 1.0)
+}
+
+fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
+    if app.show_help {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            app.show_help = false;
+        }
+        return;
+    }
+
+    match app.screen {
+        AppScreen::Menu => handle_menu_mouse(app, mouse),
+        AppScreen::Player => handle_player_mouse(app, mouse),
+    }
+}
+
+fn handle_menu_mouse(app: &mut App, mouse: MouseEvent) {
+    if !matches!(app.menu_modal, MenuModal::None) {
+        return;
+    }
+    let Some(list_inner) = app.ui_regions.menu_list_inner else {
+        return;
+    };
+    let total_entries = app.ui_regions.menu_entry_count;
+    if total_entries == 0 || !rect_contains(list_inner, mouse.column, mouse.row) {
+        return;
+    }
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if app.menu_selected > 0 {
+                app.menu_selected -= 1;
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if app.menu_selected + 1 < total_entries {
+                app.menu_selected += 1;
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let idx = (mouse.row - list_inner.y) as usize;
+            if idx < total_entries {
+                app.menu_selected = idx;
+                activate_menu_entry(app, idx);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn activate_menu_entry(app: &mut App, idx: usize) {
+    let routes_len = app.config.routes.len();
+    if idx == 0 {
+        let last = app
+            .config
+            .last_session
+            .clone()
+            .unwrap_or_else(|| "~/Music".to_string());
+        let resolved = config::resolve_path(&last);
+        app.chosen_route = 0;
+        app.open_directory(&resolved);
+    } else if idx <= routes_len {
+        let route = app.config.routes[idx - 1].clone();
+        let resolved = config::resolve_path(&route);
+        app.chosen_route = idx;
+        app.open_directory(&resolved);
+    } else if idx == routes_len + 1 {
+        let start_dir = app
+            .config
+            .last_session
+            .as_deref()
+            .map(config::resolve_path)
+            .filter(|p| p.is_dir())
+            .or_else(|| config::home_dir())
+            .unwrap_or_else(|| PathBuf::from("."));
+        app.menu_modal = MenuModal::Browse(BrowseState::new(start_dir));
+    } else if idx == routes_len + 2 {
+        app.menu_modal = MenuModal::AddPath(String::new());
+    }
+}
+
+fn handle_player_mouse(app: &mut App, mouse: MouseEvent) {
+    let col = mouse.column;
+    let row = mouse.row;
+
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if app
+                .ui_regions
+                .playlist_list_inner
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                select_prev_playlist(app);
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if app
+                .ui_regions
+                .playlist_list_inner
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                select_next_playlist(app);
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(inner) = app.ui_regions.playlist_list_inner {
+                if rect_contains(inner, col, row) {
+                    let display_idx = app.playlist_state.offset() + (row - inner.y) as usize;
+                    if let Some(&track_idx) = app.playlist.filtered_indices.get(display_idx) {
+                        app.playlist_state.select(Some(display_idx));
+                        app.select_and_play(track_idx);
+                    }
+                    return;
+                }
+            }
+
+            if app
+                .ui_regions
+                .transport_prev
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.play_prev();
+                return;
+            }
+            if app
+                .ui_regions
+                .transport_stop
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.stop_playback();
+                return;
+            }
+            if app
+                .ui_regions
+                .transport_play
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                if app.playlist.current_track.is_some() {
+                    if app.player.is_paused() {
+                        app.player.resume();
+                    } else {
+                        app.player.pause();
+                    }
+                } else {
+                    app.play_selected();
+                }
+                return;
+            }
+            if app
+                .ui_regions
+                .transport_pause
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                if app.playlist.current_track.is_some() {
+                    app.player.toggle_pause();
+                }
+                return;
+            }
+            if app
+                .ui_regions
+                .transport_next
+                .is_some_and(|r| rect_contains(r, col, row))
+            {
+                app.play_next();
+                return;
+            }
+
+            if let Some(bar) = app.ui_regions.progress_bar {
+                if rect_contains(bar, col, row) {
+                    seek_by_progress_click(app, bar, col);
+                }
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some(bar) = app.ui_regions.progress_bar {
+                if rect_contains(bar, col, row) {
+                    seek_by_progress_click(app, bar, col);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn seek_by_progress_click(app: &mut App, bar: Rect, col: u16) {
+    let Some(track_idx) = app.playlist.current_track else {
+        return;
+    };
+    let total = app
+        .player
+        .total_duration()
+        .or_else(|| app.tracks[track_idx].duration);
+    let Some(tot) = total else {
+        return;
+    };
+    if tot.is_zero() {
+        return;
+    }
+    let ratio = seek_ratio_from_click(bar, col);
+    let target = Duration::from_secs_f64(tot.as_secs_f64() * ratio);
+    if let Err(e) = app.player.seek_to(target) {
+        app.set_status(format!("Seek unsupported for this format: {e}"), true);
+    }
 }
 
 fn is_plain_char(modifiers: KeyModifiers) -> bool {
@@ -848,6 +1108,7 @@ fn select_prev_playlist(app: &mut App) {
 // UI Rendering
 // -----------------------------------------------------------------------------
 fn ui(f: &mut Frame, app: &mut App) {
+    app.ui_regions = UiRegions::default();
     let palette = ThemePalette::for_kind(app.config.theme);
 
     match app.screen {
@@ -1030,14 +1291,15 @@ fn render_menu_screen(f: &mut Frame, app: &mut App, palette: &ThemePalette) {
         })
         .collect();
 
-    let launcher_box = List::new(list_items).block(
-        Block::default()
-            .title(" ◈ LAUNCHER / SELECT PATH ◈ ")
-            .title_alignment(Alignment::Center)
-            .borders(Borders::ALL)
-            .border_type(BorderType::Double)
-            .border_style(Style::default().fg(palette.border)),
-    );
+    let launcher_block = Block::default()
+        .title(" ◈ LAUNCHER / SELECT PATH ◈ ")
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(palette.border));
+    app.ui_regions.menu_list_inner = Some(launcher_block.inner(launcher_area));
+    app.ui_regions.menu_entry_count = entries.len();
+    let launcher_box = List::new(list_items).block(launcher_block);
     f.render_widget(launcher_box, launcher_area);
 
     render_status_strip(f, app, chunks[4], palette, "Select a music folder or press [1-9]");
@@ -1393,6 +1655,8 @@ fn render_playlist_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &Them
         })
         .collect();
 
+    app.ui_regions.playlist_list_inner = Some(block.inner(list_area));
+
     let list = List::new(items).block(block).highlight_style(
         Style::default()
             .bg(palette.highlight_bg)
@@ -1417,7 +1681,7 @@ fn render_playlist_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &Them
     }
 }
 
-fn render_now_playing_pane(f: &mut Frame, app: &App, area: Rect, palette: &ThemePalette) {
+fn render_now_playing_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &ThemePalette) {
     let block = Block::default()
         .title(" NOW PLAYING ")
         .title_alignment(Alignment::Center)
@@ -1569,8 +1833,37 @@ fn render_now_playing_pane(f: &mut Frame, app: &App, area: Rect, palette: &Theme
     ]);
     lines.push(transport_line);
 
+    // Record exact hitboxes for transport buttons (line index 6 inside cols[0])
+    if cols[0].height > 6 {
+        let ty = cols[0].y + 6;
+        let tx = cols[0].x;
+        let max_x = cols[0].x.saturating_add(cols[0].width);
+        let btn_rect = |offset: u16, width: u16| -> Option<Rect> {
+            let x = tx.saturating_add(offset);
+            let avail = max_x.saturating_sub(x);
+            if avail == 0 {
+                None
+            } else {
+                Some(Rect::new(x, ty, width.min(avail), 1))
+            }
+        };
+        app.ui_regions.transport_prev = btn_rect(0, 5);
+        app.ui_regions.transport_stop = btn_rect(6, 3);
+        app.ui_regions.transport_play = btn_rect(10, 3);
+        app.ui_regions.transport_pause = btn_rect(14, 4);
+        app.ui_regions.transport_next = btn_rect(19, 5);
+    }
+
     // Multi-tone Retro Progress Bar with Playhead Marker ◆
     let bar_width = progress_bar_width(cols[0].width, time_display.chars().count());
+    if cols[0].height > 7 && bar_width > 0 {
+        let bx = cols[0].x.saturating_add(1);
+        let max_w = cols[0].x.saturating_add(cols[0].width).saturating_sub(bx);
+        let w = (bar_width as u16).min(max_w);
+        if w > 0 {
+            app.ui_regions.progress_bar = Some(Rect::new(bx, cols[0].y + 7, w, 1));
+        }
+    }
     let filled = ((pct * bar_width as f64).round() as usize).min(bar_width);
     let head = if has_track && bar_width > 0 { 1 } else { 0 };
     let played_len = filled.saturating_sub(head);
@@ -1816,6 +2109,7 @@ fn render_help_modal(f: &mut Frame, screen: AppScreen, palette: &ThemePalette) {
             Line::from(vec![Span::styled("  + / - / m    ", key_style), Span::styled("Volume Up/Down / Mute", desc_style)]),
             Line::from(vec![Span::styled("  s / r        ", key_style), Span::styled("Toggle Shuffle / Cycle Repeat (ALL/ONE/ONCE/OFF)", desc_style)]),
             Line::from(vec![Span::styled("  t / /        ", key_style), Span::styled("Cycle Theme / Search playlist", desc_style)]),
+            Line::from(vec![Span::styled("  Mouse        ", key_style), Span::styled("Click track/transport/progress bar, Scroll list", desc_style)]),
             Line::from(vec![Span::styled("  Esc / q      ", key_style), Span::styled("Back to Menu / Quit (Ctrl+C always quits)", desc_style)]),
         ],
     };
@@ -1964,5 +2258,18 @@ mod tests {
         assert!(rects[0].width >= 24);
         assert!(rects[1].width >= 21);
         assert!(rects[2].width >= 29);
+    }
+
+    #[test]
+    fn test_rect_contains_and_seek_ratio_from_click() {
+        let r = Rect::new(10, 5, 21, 1);
+        assert!(rect_contains(r, 10, 5));
+        assert!(rect_contains(r, 30, 5));
+        assert!(!rect_contains(r, 31, 5));
+        assert!(!rect_contains(r, 10, 6));
+
+        assert!((seek_ratio_from_click(r, 10) - 0.0).abs() < 1e-6);
+        assert!((seek_ratio_from_click(r, 20) - 0.5).abs() < 1e-6);
+        assert!((seek_ratio_from_click(r, 30) - 1.0).abs() < 1e-6);
     }
 }

@@ -301,13 +301,11 @@ impl Player {
         self.total_duration
     }
 
-    /// Seek forward by seconds.
-    pub fn seek_forward(&mut self, secs: u64) -> Result<()> {
+    /// Seek to an absolute timestamp, clamped to total duration if known.
+    pub fn seek_to(&mut self, target: Duration) -> Result<()> {
         if self.sink.empty() {
             return Ok(());
         }
-        let cur = self.elapsed();
-        let target = cur + Duration::from_secs(secs);
         let clamped = if let Some(tot) = self.total_duration {
             target.min(tot)
         } else {
@@ -316,6 +314,15 @@ impl Player {
         self.sink
             .try_seek(clamped)
             .map_err(|e| anyhow::anyhow!("Seek failed: {e:?}"))
+    }
+
+    /// Seek forward by seconds.
+    pub fn seek_forward(&mut self, secs: u64) -> Result<()> {
+        if self.sink.empty() {
+            return Ok(());
+        }
+        let cur = self.elapsed();
+        self.seek_to(cur + Duration::from_secs(secs))
     }
 
     /// Seek backward by seconds.
@@ -330,9 +337,7 @@ impl Player {
         } else {
             Duration::ZERO
         };
-        self.sink
-            .try_seek(target)
-            .map_err(|e| anyhow::anyhow!("Seek failed: {e:?}"))
+        self.seek_to(target)
     }
 
     #[allow(dead_code)]
