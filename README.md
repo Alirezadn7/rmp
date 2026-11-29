@@ -155,7 +155,9 @@ cargo run --release -- "/path/to/your/music"
 | `s` / `S` | Toggle Shuffle (`ON` / `OFF`) |
 | `r` / `R` | Cycle Repeat mode (`ALL` → `ONE` → `ONCE` → `OFF`) |
 | `t` / `T` | Cycle retro color theme |
+| `v` / `V` | Cycle visualizer mode (`SPECTRUM` → `SCOPE` → `VU-METER`) |
 | `/` | Open dedicated search / filter box |
+| `Mouse` | Click track/transport/progress bar/visualizer, scroll playlist |
 | `?` | Toggle keybindings help overlay |
 | `Esc` | Return to Launcher Menu |
 | `q` / `Q` / `Ctrl+C` | Quit `rmp` |
@@ -201,8 +203,8 @@ routes = [
 - [ ] Embedded tag parsing (`ID3` / `FLAC` / `Vorbis` metadata & exact track durations)
 - [ ] Enable `symphonia` AAC/MP4 features for full `.m4a` playback support
 - [ ] Persistent play-next queue & shuffle history for `Prev`
-- [ ] Mouse interaction (click-to-play, click-to-seek, scroll wheel)
-- [ ] Multiple visualizer modes (Oscilloscope / Stereo VU-Meter)
+- [x] Mouse interaction (click-to-play, click-to-seek, scroll wheel)
+- [x] Multiple visualizer modes (Oscilloscope / Stereo VU-Meter)
 
 ---
 
