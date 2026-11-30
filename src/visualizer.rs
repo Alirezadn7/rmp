@@ -295,14 +295,6 @@ pub struct SpectrumVisualizer<'a> {
 }
 
 impl<'a> SpectrumVisualizer<'a> {
-    pub fn new(state: &'a SpectrumState, palette: &'a ThemePalette) -> Self {
-        Self {
-            state,
-            palette,
-            mode: VisualizerMode::Spectrum,
-        }
-    }
-
     pub fn with_mode(
         state: &'a SpectrumState,
         palette: &'a ThemePalette,
@@ -647,7 +639,8 @@ mod tests {
         let palette = ThemePalette::for_kind(ThemeKind::CyanDeck);
         let area = Rect::new(0, 0, 24, 5);
         let mut buf = Buffer::empty(area);
-        SpectrumVisualizer::new(&state, &palette).render(area, &mut buf);
+        SpectrumVisualizer::with_mode(&state, &palette, VisualizerMode::Spectrum)
+            .render(area, &mut buf);
 
         // With 12 bars over width 24, the last bar at x=22 must reflect the active treble band
         let cell = buf.cell((22, 4)).unwrap();
