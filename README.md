@@ -45,7 +45,7 @@
 
 ## Features
 
-- **🎵 Audio Playback Engine (`rodio`)**: Smooth playback with stop (`x`), 5-second forward/backward seeking, volume control, instant mute toggling, and non-blocking mono-downmixed PCM tapping (`AudioTap` using `try_lock()`) so UI rendering never stalls audio. Supports `.mp3`, `.flac`, `.wav`, and `.ogg` out of the box (`.m4a` files are also discovered during scanning).
+- **🎵 Audio Playback Engine (`rodio`)**: Smooth playback with stop (`x`), 5-second forward/backward seeking, volume control, instant mute toggling, and non-blocking mono-downmixed PCM tapping (`AudioTap` using `try_lock()`) so UI rendering never stalls audio. Supports `.mp3`, `.flac`, `.wav`, `.ogg`, and `.m4a` (AAC/MP4) out of the box.
 - **📊 Real-Time FFT Spectrum Visualizer (`rustfft`)**: Zero-allocation 1024-point FFT pipeline calibrated to the active track's sample rate with a pre-computed Hann window, 32 logarithmic frequency bands (`20 Hz – 16 kHz`), normalized dB scaling, gravity decay physics, floating peak caps, and Unicode eighth-block sub-cell rendering.
 - **💿 Animated Vinyl & Tonearm Widget**: 4-phase pixel-art vinyl disc with specular groove reflections and an animated turntable tonearm that engages onto the platter while playing and parks on pause/stop.
 - **🎨 Retro Themes & Two-Screen TUI (`ratatui` + `crossterm`)**:
@@ -201,7 +201,7 @@ routes = [
 - [x] Dedicated live playlist search box (`/`) and persistent TOML configuration
 - [x] RAII terminal guard, `Ctrl+C` handling, status/error banners, and panic hook cleanup
 - [ ] Embedded tag parsing (`ID3` / `FLAC` / `Vorbis` metadata & exact track durations)
-- [ ] Enable `symphonia` AAC/MP4 features for full `.m4a` playback support
+- [x] Enable `symphonia` AAC/MP4 features for full `.m4a` playback support
 - [ ] Persistent play-next queue & shuffle history for `Prev`
 - [x] Mouse interaction (click-to-play, click-to-seek, scroll wheel)
 - [x] Multiple visualizer modes (Oscilloscope / Stereo VU-Meter)
