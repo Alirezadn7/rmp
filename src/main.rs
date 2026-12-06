@@ -262,6 +262,7 @@ impl App {
         self.player.stop();
         self.tracks = tracks;
         self.playlist.load_tracks(self.tracks.len());
+        self.restore_queue_from_config();
         self.playlist_state = ListState::default();
         self.playlist_state.select(Some(0));
         self.consecutive_errors = 0;
@@ -280,6 +281,59 @@ impl App {
         Ok(())
     }
 
+    fn restore_queue_from_config(&mut self) {
+        if self.config.queue.is_empty() {
+            return;
+        }
+        for saved_path in &self.config.queue {
+            let resolved = config::resolve_path(saved_path);
+            if let Some(idx) = self.tracks.iter().position(|t| t.path == resolved) {
+                self.playlist.enqueue_next(idx);
+            }
+        }
+    }
+
+    fn sync_queue_to_config(&mut self) {
+        let new_queue: Vec<String> = self
+            .playlist
+            .play_next_queue
+            .iter()
+            .filter_map(|&idx| self.tracks.get(idx).map(|t| config::display_path(&t.path)))
+            .collect();
+        if self.config.queue != new_queue {
+            self.config.queue = new_queue;
+            let _ = self.config.save();
+        }
+    }
+
+    fn queue_selected_track(&mut self) {
+        let Some(sel) = self.playlist_state.selected() else {
+            return;
+        };
+        let actual_idx = self
+            .playlist
+            .filtered_indices
+            .get(sel)
+            .copied()
+            .unwrap_or(sel);
+        if self.playlist.enqueue_next(actual_idx) {
+            self.sync_queue_to_config();
+            let title = self.tracks[actual_idx].title.clone();
+            let qlen = self.playlist.play_next_queue.len();
+            self.set_status(format!("Queued next: {} ({} in queue)", title, qlen), false);
+        }
+    }
+
+    fn clear_play_next_queue(&mut self) {
+        if self.playlist.play_next_queue.is_empty() {
+            self.set_status("Play-next queue is already empty", false);
+            return;
+        }
+        self.playlist.clear_queue();
+        self.sync_queue_to_config();
+        self.set_status("Cleared play-next queue", false);
+    }
+
     fn stop_playback(&mut self) {
         self.player.stop();
         self.playlist.current_track = None;
@@ -287,6 +341,10 @@ impl App {
     }
 
     fn play_track(&mut self, index: usize) -> bool {
+        self.play_track_with_history(index, true)
+    }
+
+    fn play_track_with_history(&mut self, index: usize, record_history: bool) -> bool {
         if index >= self.tracks.len() {
             return false;
         }
@@ -296,8 +354,16 @@ impl App {
 
         match self.player.play(&track_path) {
             Ok(info) => {
+                if record_history {
+                    if let Some(prev) = self.playlist.current_track {
+                        if prev != index {
+                            self.playlist.record_history(prev);
+                        }
+                    }
+                }
                 self.playlist.current_track = Some(index);
                 self.playlist.sync_shuffle_cursor(index);
+                self.sync_queue_to_config();
                 self.consecutive_errors = 0;
                 if let Some(d) = info.duration {
                     self.tracks[index].duration = Some(d);
@@ -307,17 +373,22 @@ impl App {
             }
             Err(err) => {
                 self.consecutive_errors += 1;
+                self.sync_queue_to_config();
                 self.set_status(format!("Cannot play '{}': {}", track_name, err), true);
                 false
             }
         }
     }
 
-    fn select_and_play(&mut self, track_idx: usize) -> bool {
+    fn select_and_play_with_history(&mut self, track_idx: usize, record_history: bool) -> bool {
         if let Some(pos) = self.playlist.filtered_indices.iter().position(|&i| i == track_idx) {
             self.playlist_state.select(Some(pos));
         }
-        self.play_track(track_idx)
+        self.play_track_with_history(track_idx, record_history)
+    }
+
+    fn select_and_play(&mut self, track_idx: usize) -> bool {
+        self.select_and_play_with_history(track_idx, true)
     }
 
     fn play_selected(&mut self) {
@@ -366,7 +437,7 @@ impl App {
                 break;
             };
 
-            if self.select_and_play(idx) {
+            if self.select_and_play_with_history(idx, forward) {
                 return;
             }
             // Advance pointer so next attempt skips past the broken track
@@ -1096,6 +1167,14 @@ fn handle_player_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
 
+        // Play-Next Queue
+        KeyCode::Char('a' | 'A') if is_plain_char(key.modifiers) => {
+            app.queue_selected_track();
+        }
+        KeyCode::Char('c' | 'C') if is_plain_char(key.modifiers) => {
+            app.clear_play_next_queue();
+        }
+
         // Search trigger
         KeyCode::Char('/') => {
             app.playlist.search_query = Some(String::new());
@@ -1613,13 +1692,20 @@ fn render_playlist_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &Them
         (area, None)
     };
 
+    let queue_suffix = if app.playlist.play_next_queue.is_empty() {
+        String::new()
+    } else {
+        format!(" • QUEUE: {}", app.playlist.play_next_queue.len())
+    };
+
     let title = if search_active {
         format!(
-            " TRACKS & PLAYLIST ({} matches) ",
-            app.playlist.filtered_indices.len()
+            " TRACKS & PLAYLIST ({} matches){} ",
+            app.playlist.filtered_indices.len(),
+            queue_suffix
         )
     } else {
-        format!(" TRACKS & PLAYLIST ({}) ", app.tracks.len())
+        format!(" TRACKS & PLAYLIST ({}){} ", app.tracks.len(), queue_suffix)
     };
 
     let block = Block::default()
@@ -1657,14 +1743,22 @@ fn render_playlist_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &Them
             let dur_str = track.formatted_duration();
             let dur_cols = dur_str.chars().count();
 
-            let max_name_cols = inner_width.saturating_sub(prefix_cols + num_cols + dur_cols + 1);
+            let queue_badge = app
+                .playlist
+                .queue_position(track_idx)
+                .map(|pos| format!(" [Q{}]", pos))
+                .unwrap_or_default();
+            let queue_cols = queue_badge.chars().count();
+
+            let max_name_cols =
+                inner_width.saturating_sub(prefix_cols + num_cols + dur_cols + queue_cols + 1);
             let name = truncate_chars(&raw_name, max_name_cols);
             let name_cols = name.chars().count();
 
-            let used = prefix_cols + num_cols + name_cols + dur_cols;
+            let used = prefix_cols + num_cols + name_cols + queue_cols + dur_cols;
             let pad = " ".repeat(inner_width.saturating_sub(used).max(1));
 
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::styled(prefix, Style::default().fg(palette.accent_bright).bold()),
                 Span::styled(num, Style::default().fg(palette.text_muted)),
                 Span::styled(
@@ -1675,16 +1769,23 @@ fn render_playlist_pane(f: &mut Frame, app: &mut App, area: Rect, palette: &Them
                         Style::default().fg(palette.text_secondary)
                     },
                 ),
-                Span::raw(pad),
-                Span::styled(
-                    dur_str,
-                    Style::default().fg(if is_current {
-                        palette.accent
-                    } else {
-                        palette.text_muted
-                    }),
-                ),
-            ]);
+            ];
+            if !queue_badge.is_empty() {
+                spans.push(Span::styled(
+                    queue_badge,
+                    Style::default().fg(palette.badge_warn).bold(),
+                ));
+            }
+            spans.push(Span::raw(pad));
+            spans.push(Span::styled(
+                dur_str,
+                Style::default().fg(if is_current {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                }),
+            ));
+            let line = Line::from(spans);
 
             ListItem::new(line)
         })
@@ -2074,6 +2175,21 @@ fn menu_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'stati
 }
 
 fn player_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'static> {
+    let wide: [(&'static str, &'static str, Color); 13] = [
+        ("[Space]", "Play", palette.accent),
+        ("[n/p]", "Track", palette.accent),
+        ("[a/c]", "Queue", palette.accent),
+        ("[x]", "Stop", palette.accent),
+        ("[←/→]", "Seek", palette.accent),
+        ("[+/-]", "Vol", palette.accent),
+        ("[s]", "Shuf", palette.accent),
+        ("[r]", "Rep", palette.accent),
+        ("[t]", "Theme", palette.badge_special),
+        ("[v]", "Viz", palette.badge_special),
+        ("[/]", "Find", palette.badge_warn),
+        ("[?]", "Help", palette.badge_warn),
+        ("[Q]", "Quit", palette.badge_err),
+    ];
     let full: [(&'static str, &'static str, Color); 12] = [
         ("[Space]", "Play", palette.accent),
         ("[n/p]", "Track", palette.accent),
@@ -2118,6 +2234,8 @@ fn player_bottom_bar_line(inner_width: u16, palette: &ThemePalette) -> Line<'sta
     ];
     pick_fitting_hotkey_line(
         &[
+            (&wide, "  "),
+            (&wide, " "),
             (&full, "  "),
             (&full, " "),
             (&medium, " "),
@@ -2152,7 +2270,8 @@ fn render_help_modal(f: &mut Frame, screen: AppScreen, palette: &ThemePalette) {
             Line::from(Span::styled("MUSIC PLAYER", Style::default().fg(palette.badge_warn).bold())),
             Line::from(vec![Span::styled("  Space / Enter", key_style), Span::styled("Play/Pause or Play selected track", desc_style)]),
             Line::from(vec![Span::styled("  x            ", key_style), Span::styled("Stop playback", desc_style)]),
-            Line::from(vec![Span::styled("  n / p (or b) ", key_style), Span::styled("Next / Previous track", desc_style)]),
+            Line::from(vec![Span::styled("  n / p (or b) ", key_style), Span::styled("Next / Previous track (uses shuffle history)", desc_style)]),
+            Line::from(vec![Span::styled("  a / c        ", key_style), Span::styled("Add track to Play-Next queue / Clear queue", desc_style)]),
             Line::from(vec![Span::styled("  ↑/↓ or j/k   ", key_style), Span::styled("Navigate playlist", desc_style)]),
             Line::from(vec![Span::styled("  ← / →        ", key_style), Span::styled("Seek -5s / +5s", desc_style)]),
             Line::from(vec![Span::styled("  + / - / m    ", key_style), Span::styled("Volume Up/Down / Mute", desc_style)]),

@@ -126,6 +126,7 @@ impl VisualizerMode {
 pub struct AppConfig {
     pub last_session: Option<String>,
     pub routes: Vec<String>,
+    pub queue: Vec<String>,
     pub volume: u8,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -144,6 +145,7 @@ impl Default for AppConfig {
         Self {
             last_session: Some("~/Music".to_string()),
             routes: default_routes,
+            queue: Vec::new(),
             volume: 85,
             shuffle: false,
             repeat: RepeatMode::All,
@@ -200,21 +202,29 @@ impl AppConfig {
         toml.push_str(&format!("theme = \"{}\"\n", self.theme.as_str()));
         toml.push_str(&format!("visualizer = \"{}\"\n\n", self.visualizer.as_str()));
 
-        toml.push_str("routes = [\n");
-        for r in &self.routes {
-            toml.push_str(&format!("    \"{}\",\n", escape_string(r)));
+        write_toml_string_array(&mut toml, "routes", &self.routes);
+        if !self.queue.is_empty() {
+            toml.push('\n');
+            write_toml_string_array(&mut toml, "queue", &self.queue);
         }
-        toml.push_str("]\n");
 
         fs::write(Self::config_file_path(), toml)?;
         Ok(())
     }
 
     fn parse_toml(content: &str) -> Self {
+        #[derive(Clone, Copy)]
+        enum ActiveArray {
+            Routes,
+            Queue,
+        }
+
         let mut cfg = Self::default();
-        let mut in_routes = false;
+        let mut active_array: Option<ActiveArray> = None;
         let mut saw_routes = false;
         let mut custom_routes = Vec::new();
+        let mut saw_queue = false;
+        let mut saved_queue = Vec::new();
 
         for line in content.lines() {
             let trimmed = line.trim();
@@ -222,11 +232,14 @@ impl AppConfig {
                 continue;
             }
 
-            if in_routes {
+            if let Some(target) = active_array {
                 let (items, closed) = extract_quoted_array_segment(trimmed);
-                custom_routes.extend(items);
+                match target {
+                    ActiveArray::Routes => custom_routes.extend(items),
+                    ActiveArray::Queue => saved_queue.extend(items),
+                }
                 if closed {
-                    in_routes = false;
+                    active_array = None;
                 }
                 continue;
             }
@@ -269,10 +282,19 @@ impl AppConfig {
                     }
                     "routes" if val.starts_with('[') => {
                         saw_routes = true;
-                        let after_open = &val[1..];
-                        let (items, closed) = extract_quoted_array_segment(after_open);
+                        let (items, closed) = extract_quoted_array_segment(&val[1..]);
                         custom_routes.extend(items);
-                        in_routes = !closed;
+                        if !closed {
+                            active_array = Some(ActiveArray::Routes);
+                        }
+                    }
+                    "queue" if val.starts_with('[') => {
+                        saw_queue = true;
+                        let (items, closed) = extract_quoted_array_segment(&val[1..]);
+                        saved_queue.extend(items);
+                        if !closed {
+                            active_array = Some(ActiveArray::Queue);
+                        }
                     }
                     _ => {}
                 }
@@ -281,6 +303,9 @@ impl AppConfig {
 
         if saw_routes {
             cfg.routes = custom_routes;
+        }
+        if saw_queue {
+            cfg.queue = saved_queue;
         }
 
         cfg
@@ -316,6 +341,14 @@ pub fn display_path(path: &Path) -> String {
         }
     }
     path.display().to_string().replace('\\', "/")
+}
+
+fn write_toml_string_array(toml: &mut String, key: &str, items: &[String]) {
+    toml.push_str(&format!("{} = [\n", key));
+    for item in items {
+        toml.push_str(&format!("    \"{}\",\n", escape_string(item)));
+    }
+    toml.push_str("]\n");
 }
 
 fn escape_string(s: &str) -> String {
@@ -454,5 +487,24 @@ routes = [
         assert_eq!(VisualizerMode::from_str("scope"), VisualizerMode::Oscilloscope);
         assert_eq!(VisualizerMode::from_str("vu"), VisualizerMode::StereoVu);
         assert_eq!(VisualizerMode::from_str("invalid"), VisualizerMode::Spectrum);
+    }
+
+    #[test]
+    fn test_parse_toml_reads_persisted_play_next_queue() {
+        let content = r#"
+routes = ["~/Music"]
+queue = [
+    "~/Music/track1.mp3",
+    "~/Music/track2.flac",
+]
+"#;
+        let cfg = AppConfig::parse_toml(content);
+        assert_eq!(
+            cfg.queue,
+            vec![
+                "~/Music/track1.mp3".to_string(),
+                "~/Music/track2.flac".to_string()
+            ]
+        );
     }
 }

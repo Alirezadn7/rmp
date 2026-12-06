@@ -156,6 +156,7 @@ cargo run --release -- "/path/to/your/music"
 | `r` / `R` | Cycle Repeat mode (`ALL` → `ONE` → `ONCE` → `OFF`) |
 | `t` / `T` | Cycle retro color theme |
 | `v` / `V` | Cycle visualizer mode (`SPECTRUM` → `SCOPE` → `VU-METER`) |
+| `a` / `c` | Add selected track to Play-Next queue / Clear queue |
 | `/` | Open dedicated search / filter box |
 | `Mouse` | Click track/transport/progress bar/visualizer, scroll playlist |
 | `?` | Toggle keybindings help overlay |
@@ -202,7 +203,7 @@ routes = [
 - [x] RAII terminal guard, `Ctrl+C` handling, status/error banners, and panic hook cleanup
 - [x] Embedded tag parsing (`ID3` / `FLAC` / `Vorbis` metadata & exact track durations)
 - [x] Enable `symphonia` AAC/MP4 features for full `.m4a` playback support
-- [ ] Persistent play-next queue & shuffle history for `Prev`
+- [x] Persistent play-next queue & shuffle history for `Prev`
 - [x] Mouse interaction (click-to-play, click-to-seek, scroll wheel)
 - [x] Multiple visualizer modes (Oscilloscope / Stereo VU-Meter)
 

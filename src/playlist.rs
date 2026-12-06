@@ -1,7 +1,11 @@
 //! Pure playlist progression, shuffle queue, and search filter state.
 
+use std::collections::VecDeque;
+
 use crate::config::RepeatMode;
 use crate::scanner::Track;
+
+const MAX_HISTORY_LEN: usize = 256;
 
 /// Action produced when a playing track reaches its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +21,8 @@ pub struct PlaylistController {
     pub current_track: Option<usize>,
     pub shuffle_indices: Vec<usize>,
     pub shuffle_cursor: usize,
+    pub play_next_queue: VecDeque<usize>,
+    pub history: Vec<usize>,
     pub repeat: RepeatMode,
     pub shuffle: bool,
     pub search_query: Option<String>,
@@ -31,6 +37,8 @@ impl PlaylistController {
             current_track: None,
             shuffle_indices: Vec::new(),
             shuffle_cursor: 0,
+            play_next_queue: VecDeque::new(),
+            history: Vec::new(),
             repeat,
             shuffle,
             search_query: None,
@@ -42,9 +50,55 @@ impl PlaylistController {
     pub fn load_tracks(&mut self, count: usize) {
         self.track_count = count;
         self.current_track = None;
+        self.play_next_queue.clear();
+        self.history.clear();
         self.search_query = None;
         self.filtered_indices = (0..count).collect();
         self.rebuild_shuffle_queue();
+    }
+
+    /// Adds a track index to the end of the Play-Next FIFO queue.
+    pub fn enqueue_next(&mut self, track_idx: usize) -> bool {
+        if track_idx >= self.track_count {
+            return false;
+        }
+        self.play_next_queue.push_back(track_idx);
+        true
+    }
+
+    pub fn clear_queue(&mut self) {
+        self.play_next_queue.clear();
+    }
+
+    /// Returns 1-based position in the Play-Next queue if present.
+    pub fn queue_position(&self, track_idx: usize) -> Option<usize> {
+        self.play_next_queue
+            .iter()
+            .position(|&idx| idx == track_idx)
+            .map(|p| p + 1)
+    }
+
+    /// Records a previously playing track in history before transitioning forward.
+    pub fn record_history(&mut self, prev_track_idx: usize) {
+        if prev_track_idx >= self.track_count {
+            return;
+        }
+        if self.history.last().copied() == Some(prev_track_idx) {
+            return;
+        }
+        if self.history.len() >= MAX_HISTORY_LEN {
+            self.history.remove(0);
+        }
+        self.history.push(prev_track_idx);
+    }
+
+    fn pop_valid_queued(&mut self) -> Option<usize> {
+        while let Some(idx) = self.play_next_queue.pop_front() {
+            if idx < self.track_count {
+                return Some(idx);
+            }
+        }
+        None
     }
 
     fn shuffle_vec(&mut self) {
@@ -98,6 +152,9 @@ impl PlaylistController {
                 .map(CompletionAction::Play)
                 .unwrap_or(CompletionAction::Stop),
             RepeatMode::Off => {
+                if let Some(queued_idx) = self.pop_valid_queued() {
+                    return CompletionAction::Play(queued_idx);
+                }
                 if self.shuffle {
                     if self.shuffle_indices.len() != self.track_count {
                         self.rebuild_shuffle_queue();
@@ -130,6 +187,10 @@ impl PlaylistController {
             return None;
         }
 
+        if let Some(queued_idx) = self.pop_valid_queued() {
+            return Some(queued_idx);
+        }
+
         if self.shuffle {
             if self.shuffle_indices.len() != self.track_count {
                 self.rebuild_shuffle_queue();
@@ -153,6 +214,13 @@ impl PlaylistController {
     pub fn prev_manual(&mut self) -> Option<usize> {
         if self.track_count == 0 {
             return None;
+        }
+
+        while let Some(hist_idx) = self.history.pop() {
+            if hist_idx < self.track_count {
+                self.sync_shuffle_cursor(hist_idx);
+                return Some(hist_idx);
+            }
         }
 
         if self.shuffle {
@@ -358,5 +426,47 @@ mod tests {
             CompletionAction::Play(third)
         );
         assert_eq!(pc.handle_completion_failure(third), CompletionAction::Stop);
+    }
+
+    #[test]
+    fn test_play_next_queue_takes_fifo_priority_over_playlist_and_shuffle() {
+        let mut pc = PlaylistController::new(RepeatMode::Off, true, 42);
+        pc.load_tracks(5);
+        pc.current_track = Some(0);
+
+        assert!(pc.enqueue_next(4));
+        assert!(pc.enqueue_next(2));
+        assert!(!pc.enqueue_next(99)); // out-of-bounds ignored
+        assert_eq!(pc.queue_position(4), Some(1));
+        assert_eq!(pc.queue_position(2), Some(2));
+        assert_eq!(pc.queue_position(1), None);
+
+        assert_eq!(pc.next_on_completion(), CompletionAction::Play(4));
+        assert_eq!(pc.next_manual(), Some(2));
+        assert!(pc.play_next_queue.is_empty());
+    }
+
+    #[test]
+    fn test_shuffle_history_allows_prev_to_step_back_through_played_tracks() {
+        let mut pc = PlaylistController::new(RepeatMode::All, true, 77);
+        pc.load_tracks(4);
+
+        let first = pc.shuffle_indices[0];
+        pc.current_track = Some(first);
+
+        let mut played = vec![first];
+        for _ in 0..6 {
+            let next = pc.next_manual().unwrap();
+            pc.record_history(pc.current_track.unwrap());
+            pc.current_track = Some(next);
+            played.push(next);
+        }
+
+        // Stepping backward must return exact previously played tracks, even across wraparound
+        for expected_prev in played.iter().rev().skip(1) {
+            let prev = pc.prev_manual().unwrap();
+            pc.current_track = Some(prev);
+            assert_eq!(prev, *expected_prev);
+        }
     }
 }
