@@ -200,7 +200,7 @@ routes = [
 - [x] Launcher menu with saved routes, CLI path support, and interactive folder browser
 - [x] Dedicated live playlist search box (`/`) and persistent TOML configuration
 - [x] RAII terminal guard, `Ctrl+C` handling, status/error banners, and panic hook cleanup
-- [ ] Embedded tag parsing (`ID3` / `FLAC` / `Vorbis` metadata & exact track durations)
+- [x] Embedded tag parsing (`ID3` / `FLAC` / `Vorbis` metadata & exact track durations)
 - [x] Enable `symphonia` AAC/MP4 features for full `.m4a` playback support
 - [ ] Persistent play-next queue & shuffle history for `Prev`
 - [x] Mouse interaction (click-to-play, click-to-seek, scroll wheel)

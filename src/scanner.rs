@@ -4,8 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use walkdir::WalkDir;
 use anyhow::{bail, Result};
+use lofty::config::ParseOptions;
+use lofty::prelude::*;
+use lofty::probe::Probe;
+use walkdir::WalkDir;
 
 /// Supported audio file extensions (lowercase).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a"];
@@ -52,10 +55,10 @@ impl Track {
             .and_then(|s| s.to_str())
             .unwrap_or(&file_name);
 
-        let (artist, title) = parse_artist_title(stem);
+        let (fallback_artist, fallback_title) = parse_artist_title(stem);
 
-        // Derive format description
-        let format_str = match ext.as_str() {
+        // Fallback format description
+        let fallback_format_str = match ext.as_str() {
             "flac" => "FLAC (24-bit / 44.1kHz)".to_string(),
             "wav" => "WAV (16-bit / 44.1kHz)".to_string(),
             "ogg" => "OGG (Vorbis / 44.1kHz)".to_string(),
@@ -63,28 +66,53 @@ impl Track {
             _ => "MP3 (320kbps / 44.1kHz)".to_string(),
         };
 
-        // Estimate duration based on size if not yet probed (typical ~192kbps for audio)
-        // 192kbps = 24 KB/s
+        // Estimate duration based on size if metadata probing fails
         let estimated_secs = if file_size_bytes > 0 {
             let bytes_per_sec = match ext.as_str() {
                 "flac" => 120_000,
                 "wav" => 176_400,
-                _ => 32_000, // MP3/OGG average
+                _ => 32_000, // MP3/OGG/M4A average
             };
             (file_size_bytes / bytes_per_sec).clamp(45, 600)
         } else {
             180
         };
 
-        let duration = Some(Duration::from_secs(estimated_secs));
+        let mut title = fallback_title;
+        let mut artist = fallback_artist;
+        let mut album = "Single / Unknown".to_string();
+        let mut genre = "Electronic / Misc".to_string();
+        let mut format_str = fallback_format_str;
+        let mut duration = Some(Duration::from_secs(estimated_secs));
+
+        if let Some(meta_info) = probe_embedded_metadata(&path, &ext) {
+            if let Some(t) = meta_info.title {
+                title = t;
+            }
+            if let Some(a) = meta_info.artist {
+                artist = a;
+            }
+            if let Some(al) = meta_info.album {
+                album = al;
+            }
+            if let Some(g) = meta_info.genre {
+                genre = g;
+            }
+            if let Some(fmt) = meta_info.format_str {
+                format_str = fmt;
+            }
+            if let Some(dur) = meta_info.duration {
+                duration = Some(dur);
+            }
+        }
 
         Self {
             path,
             file_name,
             title,
             artist,
-            album: "Single / Unknown".to_string(),
-            genre: "Electronic / Misc".to_string(),
+            album,
+            genre,
             format_str,
             duration,
             file_size_bytes,
@@ -112,6 +140,83 @@ pub fn format_duration_secs(total_seconds: u64) -> String {
     let minutes = total_seconds / 60;
     let seconds = total_seconds % 60;
     format!("{:02}:{:02}", minutes, seconds)
+}
+
+struct ProbedMetadata {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    genre: Option<String>,
+    format_str: Option<String>,
+    duration: Option<Duration>,
+}
+
+fn non_empty_trimmed(val: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn format_sample_rate_khz(sr: u32) -> String {
+    if sr % 1000 == 0 {
+        format!("{}kHz", sr / 1000)
+    } else {
+        format!("{:.1}kHz", sr as f64 / 1000.0)
+    }
+}
+
+/// Probes embedded tags (ID3/FLAC/Vorbis/MP4) and exact audio properties via `lofty`.
+fn probe_embedded_metadata(path: &Path, ext: &str) -> Option<ProbedMetadata> {
+    let options = ParseOptions::new().read_cover_art(false);
+    let tagged_file = Probe::open(path).ok()?.options(options).read().ok()?;
+
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag());
+
+    let title = tag.and_then(|t| non_empty_trimmed(t.title()));
+    let artist = tag.and_then(|t| non_empty_trimmed(t.artist()));
+    let album = tag.and_then(|t| non_empty_trimmed(t.album()));
+    let genre = tag.and_then(|t| non_empty_trimmed(t.genre()));
+
+    let props = tagged_file.properties();
+    let raw_duration = props.duration();
+    let duration = if !raw_duration.is_zero() {
+        Some(raw_duration)
+    } else {
+        None
+    };
+
+    let codec_label = match ext {
+        "m4a" => "AAC",
+        "" => "AUDIO",
+        other => other,
+    }
+    .to_uppercase();
+
+    let format_str = match (props.bit_depth(), props.audio_bitrate(), props.sample_rate()) {
+        (Some(bd), _, Some(sr)) => Some(format!(
+            "{} ({}-bit / {})",
+            codec_label,
+            bd,
+            format_sample_rate_khz(sr)
+        )),
+        (None, Some(br), Some(sr)) if br > 0 => Some(format!(
+            "{} ({}kbps / {})",
+            codec_label,
+            br,
+            format_sample_rate_khz(sr)
+        )),
+        (_, _, Some(sr)) => Some(format!("{} ({})", codec_label, format_sample_rate_khz(sr))),
+        _ => None,
+    };
+
+    Some(ProbedMetadata {
+        title,
+        artist,
+        album,
+        genre,
+        format_str,
+        duration,
+    })
 }
 
 /// Helper to parse Artist and Title from filename stems
@@ -216,5 +321,50 @@ mod tests {
         let (artist, title) = parse_artist_title("01. Canis & Mehrad Hidden - Dele Man (128)");
         assert_eq!(artist, "Canis & Mehrad Hidden");
         assert_eq!(title, "Dele Man");
+    }
+
+    #[test]
+    fn test_probe_embedded_metadata_reads_exact_wav_duration_and_format() {
+        let temp_dir = std::env::temp_dir();
+        let wav_path = temp_dir.join(format!("rmp_test_{}.wav", std::process::id()));
+
+        // Minimal 1-second 44100Hz mono 16-bit PCM WAV header + 88200 zero bytes
+        let sample_rate: u32 = 44_100;
+        let channels: u16 = 1;
+        let bits_per_sample: u16 = 16;
+        let data_len: u32 = sample_rate * (bits_per_sample as u32 / 8) * channels as u32;
+        let riff_len: u32 = 36 + data_len;
+
+        let mut bytes = Vec::with_capacity((8 + riff_len) as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&riff_len.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&bits_per_sample.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(bytes.len() + data_len as usize, 0);
+
+        fs::write(&wav_path, &bytes).unwrap();
+        let track = Track::new(wav_path.clone());
+        let _ = fs::remove_file(&wav_path);
+
+        assert_eq!(track.duration, Some(Duration::from_secs(1)));
+        assert_eq!(track.format_str, "WAV (16-bit / 44.1kHz)");
+    }
+
+    #[test]
+    fn test_non_empty_trimmed_filters_blank_tags() {
+        assert_eq!(non_empty_trimmed(Some(std::borrow::Cow::Borrowed("   "))), None);
+        assert_eq!(
+            non_empty_trimmed(Some(std::borrow::Cow::Borrowed("  Synthwave "))),
+            Some("Synthwave".to_string())
+        );
     }
 }
