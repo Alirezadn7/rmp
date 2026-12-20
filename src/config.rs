@@ -45,6 +45,7 @@ pub enum ThemeKind {
     Nord,
     Mono,
     Mocha,
+    Dracula,
 }
 
 impl ThemeKind {
@@ -57,7 +58,8 @@ impl ThemeKind {
             ThemeKind::Crimson => ThemeKind::Nord,
             ThemeKind::Nord => ThemeKind::Mono,
             ThemeKind::Mono => ThemeKind::Mocha,
-            ThemeKind::Mocha => ThemeKind::CyanDeck,
+            ThemeKind::Mocha => ThemeKind::Dracula,
+            ThemeKind::Dracula => ThemeKind::CyanDeck,
         }
     }
 
@@ -71,6 +73,7 @@ impl ThemeKind {
             ThemeKind::Nord => "nord",
             ThemeKind::Mono => "mono",
             ThemeKind::Mocha => "mocha",
+            ThemeKind::Dracula => "dracula",
         }
     }
 
@@ -84,6 +87,7 @@ impl ThemeKind {
             ThemeKind::Nord => "NORD",
             ThemeKind::Mono => "MONO",
             ThemeKind::Mocha => "MOCHA",
+            ThemeKind::Dracula => "DRACULA",
         }
     }
 
@@ -96,6 +100,7 @@ impl ThemeKind {
             "nord" | "frost" | "ice" => ThemeKind::Nord,
             "mono" | "monochrome" | "hifi" => ThemeKind::Mono,
             "mocha" | "lofi" | "catppuccin" => ThemeKind::Mocha,
+            "dracula" | "vampire" | "violet" => ThemeKind::Dracula,
             _ => ThemeKind::CyanDeck,
         }
     }
@@ -455,7 +460,8 @@ mod tests {
         assert_eq!(ThemeKind::Crimson.next(), ThemeKind::Nord);
         assert_eq!(ThemeKind::Nord.next(), ThemeKind::Mono);
         assert_eq!(ThemeKind::Mono.next(), ThemeKind::Mocha);
-        assert_eq!(ThemeKind::Mocha.next(), ThemeKind::CyanDeck);
+        assert_eq!(ThemeKind::Mocha.next(), ThemeKind::Dracula);
+        assert_eq!(ThemeKind::Dracula.next(), ThemeKind::CyanDeck);
 
         assert_eq!(ThemeKind::from_str("amber"), ThemeKind::AmberCrt);
         assert_eq!(ThemeKind::from_str("MATRIX"), ThemeKind::MatrixGreen);
@@ -468,6 +474,8 @@ mod tests {
         assert_eq!(ThemeKind::from_str("hifi"), ThemeKind::Mono);
         assert_eq!(ThemeKind::from_str("mocha"), ThemeKind::Mocha);
         assert_eq!(ThemeKind::from_str("lofi"), ThemeKind::Mocha);
+        assert_eq!(ThemeKind::from_str("dracula"), ThemeKind::Dracula);
+        assert_eq!(ThemeKind::from_str("violet"), ThemeKind::Dracula);
         assert_eq!(ThemeKind::from_str("unknown"), ThemeKind::CyanDeck);
     }
 
