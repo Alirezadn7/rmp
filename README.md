@@ -49,7 +49,7 @@
 - **📊 Real-Time FFT Spectrum Visualizer (`rustfft`)**: Zero-allocation 1024-point FFT pipeline calibrated to the active track's sample rate with a pre-computed Hann window, 32 logarithmic frequency bands (`20 Hz – 16 kHz`), normalized dB scaling, gravity decay physics, floating peak caps, and Unicode eighth-block sub-cell rendering.
 - **💿 Animated Vinyl & Tonearm Widget**: 4-phase pixel-art vinyl disc with specular groove reflections and an animated turntable tonearm that engages onto the platter while playing and parks on pause/stop.
 - **🎨 Retro Themes & Two-Screen TUI (`ratatui` + `crossterm`)**:
-  - Switch between `CYAN`, `AMBER`, `MATRIX`, and `SYNTH` retro color palettes (`t`), persisted automatically.
+  - Switch between `CYAN`, `AMBER`, `MATRIX`, `SYNTH`, `CRIMSON`, `NORD`, `MONO`, and `MOCHA` color palettes (`t`), persisted automatically.
   - **Launcher Menu**: Resume your last directory, launch saved routes with `[1]`–`[9]`, see folder availability (`✓` / `✗`), add/delete custom paths, or use the interactive folder browser.
   - **Main Player**: Hi-Fi deck split-pane playlist, now-playing details, active transport pills, retro progress bar, spinning vinyl + tonearm, and live spectrum analyzer.
 - **🔀 Playback Modes & Dedicated Search Box**: Fisher-Yates shuffle queue (`s`), `ALL` / `ONE` / `ONCE` (single-track play & stop) / `OFF` repeat cycling (`r`), and an unmistakable filter input box (`/`).
@@ -114,7 +114,7 @@ cargo run --release -- "/path/to/your/music"
 | `b` / `B` | Open interactive folder browser modal |
 | `a` / `A` | Open add custom route modal |
 | `d` / `D` | Delete highlighted custom route |
-| `t` / `T` | Cycle retro color theme (`CYAN` / `AMBER` / `MATRIX` / `SYNTH`) |
+| `t` / `T` | Cycle color theme (`CYAN` / `AMBER` / `MATRIX` / `SYNTH` / `CRIMSON` / `NORD` / `MONO` / `MOCHA`) |
 | `?` | Toggle keybindings help overlay |
 | `q` / `Q` / `Esc` / `Ctrl+C` | Quit `rmp` |
 
@@ -178,7 +178,7 @@ last_session = "~/Music"
 volume = 85
 shuffle = false
 repeat = "ALL" # Options: "ALL", "ONE", "ONCE", "OFF"
-theme = "cyan" # Options: "cyan", "amber", "matrix", "synthwave"
+theme = "cyan" # Options: "cyan", "amber", "matrix", "synthwave", "crimson", "nord", "mono", "mocha"
 
 routes = [
     "~/Music",
@@ -197,7 +197,7 @@ routes = [
 - [x] `rodio` playback engine with stop, seek, volume, mute, shuffle, and repeat (`ALL` / `ONE` / `ONCE` / `OFF`)
 - [x] Non-blocking mono-downmixed `AudioTap` + sample-rate-calibrated 1024-point FFT spectrum analyzer (`rustfft`)
 - [x] 4-phase pixel-art spinning vinyl disc with animated turntable tonearm
-- [x] Switchable retro color themes (`CYAN`, `AMBER`, `MATRIX`, `SYNTH`) and keybindings help modal (`?`)
+- [x] Switchable color themes (`CYAN`, `AMBER`, `MATRIX`, `SYNTH`, `CRIMSON`, `NORD`, `MONO`, `MOCHA`) and keybindings help modal (`?`)
 - [x] Launcher menu with saved routes, CLI path support, and interactive folder browser
 - [x] Dedicated live playlist search box (`/`) and persistent TOML configuration
 - [x] RAII terminal guard, `Ctrl+C` handling, status/error banners, and panic hook cleanup
