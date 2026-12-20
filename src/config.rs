@@ -41,6 +41,10 @@ pub enum ThemeKind {
     AmberCrt,
     MatrixGreen,
     Synthwave,
+    Crimson,
+    Nord,
+    Mono,
+    Mocha,
 }
 
 impl ThemeKind {
@@ -49,7 +53,11 @@ impl ThemeKind {
             ThemeKind::CyanDeck => ThemeKind::AmberCrt,
             ThemeKind::AmberCrt => ThemeKind::MatrixGreen,
             ThemeKind::MatrixGreen => ThemeKind::Synthwave,
-            ThemeKind::Synthwave => ThemeKind::CyanDeck,
+            ThemeKind::Synthwave => ThemeKind::Crimson,
+            ThemeKind::Crimson => ThemeKind::Nord,
+            ThemeKind::Nord => ThemeKind::Mono,
+            ThemeKind::Mono => ThemeKind::Mocha,
+            ThemeKind::Mocha => ThemeKind::CyanDeck,
         }
     }
 
@@ -59,6 +67,10 @@ impl ThemeKind {
             ThemeKind::AmberCrt => "amber",
             ThemeKind::MatrixGreen => "matrix",
             ThemeKind::Synthwave => "synthwave",
+            ThemeKind::Crimson => "crimson",
+            ThemeKind::Nord => "nord",
+            ThemeKind::Mono => "mono",
+            ThemeKind::Mocha => "mocha",
         }
     }
 
@@ -68,6 +80,10 @@ impl ThemeKind {
             ThemeKind::AmberCrt => "AMBER",
             ThemeKind::MatrixGreen => "MATRIX",
             ThemeKind::Synthwave => "SYNTH",
+            ThemeKind::Crimson => "CRIMSON",
+            ThemeKind::Nord => "NORD",
+            ThemeKind::Mono => "MONO",
+            ThemeKind::Mocha => "MOCHA",
         }
     }
 
@@ -76,6 +92,10 @@ impl ThemeKind {
             "amber" | "amber_crt" => ThemeKind::AmberCrt,
             "matrix" | "matrix_green" | "green" => ThemeKind::MatrixGreen,
             "synthwave" | "synth" | "neon" => ThemeKind::Synthwave,
+            "crimson" | "red" | "ruby" => ThemeKind::Crimson,
+            "nord" | "frost" | "ice" => ThemeKind::Nord,
+            "mono" | "monochrome" | "hifi" => ThemeKind::Mono,
+            "mocha" | "lofi" | "catppuccin" => ThemeKind::Mocha,
             _ => ThemeKind::CyanDeck,
         }
     }
@@ -431,10 +451,23 @@ mod tests {
         assert_eq!(ThemeKind::CyanDeck.next(), ThemeKind::AmberCrt);
         assert_eq!(ThemeKind::AmberCrt.next(), ThemeKind::MatrixGreen);
         assert_eq!(ThemeKind::MatrixGreen.next(), ThemeKind::Synthwave);
-        assert_eq!(ThemeKind::Synthwave.next(), ThemeKind::CyanDeck);
+        assert_eq!(ThemeKind::Synthwave.next(), ThemeKind::Crimson);
+        assert_eq!(ThemeKind::Crimson.next(), ThemeKind::Nord);
+        assert_eq!(ThemeKind::Nord.next(), ThemeKind::Mono);
+        assert_eq!(ThemeKind::Mono.next(), ThemeKind::Mocha);
+        assert_eq!(ThemeKind::Mocha.next(), ThemeKind::CyanDeck);
+
         assert_eq!(ThemeKind::from_str("amber"), ThemeKind::AmberCrt);
         assert_eq!(ThemeKind::from_str("MATRIX"), ThemeKind::MatrixGreen);
         assert_eq!(ThemeKind::from_str("synthwave"), ThemeKind::Synthwave);
+        assert_eq!(ThemeKind::from_str("crimson"), ThemeKind::Crimson);
+        assert_eq!(ThemeKind::from_str("ruby"), ThemeKind::Crimson);
+        assert_eq!(ThemeKind::from_str("NORD"), ThemeKind::Nord);
+        assert_eq!(ThemeKind::from_str("frost"), ThemeKind::Nord);
+        assert_eq!(ThemeKind::from_str("mono"), ThemeKind::Mono);
+        assert_eq!(ThemeKind::from_str("hifi"), ThemeKind::Mono);
+        assert_eq!(ThemeKind::from_str("mocha"), ThemeKind::Mocha);
+        assert_eq!(ThemeKind::from_str("lofi"), ThemeKind::Mocha);
         assert_eq!(ThemeKind::from_str("unknown"), ThemeKind::CyanDeck);
     }
 
